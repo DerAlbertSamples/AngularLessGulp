@@ -1,16 +1,14 @@
 
-var gulp = require('gulp');
-var path = require('path');
-var ignore = require('gulp-ignore');
-var less = require('gulp-less');
-var typescript = require('gulp-typescript');
-var inject = require('gulp-inject');
-var mainBowerFiles = require('main-bower-files');
-var browserSync = require('browser-sync');
-var ngAnnotate = require('gulp-ng-annotate');
-var sync = require('gulp-sync')(gulp);
-var del = require('del');
-var util = require('gulp-util');
+import gulp from 'gulp';
+import path from 'path';
+import ignore from 'gulp-ignore';
+import less from 'gulp-less';
+import typescript from 'gulp-typescript';
+import inject from 'gulp-inject';
+import mainBowerFiles from 'main-bower-files';
+import browserSync from 'browser-sync';
+import ngAnnotate from 'gulp-ng-annotate';
+import { deleteAsync } from 'del';
 
 var config = {
 	'site' : './source',
@@ -22,30 +20,34 @@ var config = {
 	'typescript' : {
 		removeComments: false,
 		target: 'ES5',
-		noExternalResolve: false,
-		noImplicitAny: false
+		noImplicitAny: false,
+		skipLibCheck: true
 	},
 	'typings' : './typings'
 }
 
-gulp.task('clean-app', function(cb) {
-	del([
+function anyExtension(file) {
+	return path.join(path.dirname(file), path.parse(file).name + '.*');
+}
+
+gulp.task('clean-app', function() {
+	return deleteAsync([
 		path.join(config.app, "**/*.css"),
 		path.join(config.app, "**/*.map"),
 		path.join(config.app, "**/*.js")
-		], cb)
+		])
 });
 
-gulp.task('clean-assets', function(cb) {
-	del([path.join(config.assets,"**/*")], cb);
+gulp.task('clean-assets', function() {
+	return deleteAsync([path.join(config.assets,"**/*")]);
 })
 
 
-gulp.task('copy-assets', ['clean-assets'], function() {
+gulp.task('copy-assets', gulp.series('clean-assets', function() {
 	return gulp.src(mainBowerFiles(), 
 		{ 'base': config.bowerComponents })
 	.pipe(gulp.dest(config.assets));
-});
+}));
 
 gulp.task('inject-files', function() {
 	var assetsFiles = [
@@ -71,7 +73,7 @@ gulp.task('inject-files', function() {
 });
 
 var tsProject = typescript.createProject(config.typescript);
-gulp.task('compile-ts', function() {
+function compileTs() {
 
 	var typescriptFiles = [
 		path.join(config.app, "**/*.ts"),
@@ -79,39 +81,38 @@ gulp.task('compile-ts', function() {
 		];
 
 	return gulp.src(typescriptFiles)
-	.pipe(typescript(tsProject))
+	.pipe(tsProject())
 	.pipe(ngAnnotate())
 	.pipe(gulp.dest(config.app));
-});
+}
+gulp.task('compile-ts', compileTs);
 
-gulp.task('watch-ts', ['compile-ts'], function() {
-	var watcher = gulp.watch("**/*.ts", { cwd : config.app, read:false, debounceDelay: 50 }, ['compile-ts']);
-	watcher.on('change', function (e) {
-		if (e.type == "deleted") {
-			var file = util.replaceExtension(e.path, ".*");
-			del(file);
-		}
+gulp.task('watch-ts', gulp.series('compile-ts', function(done) {
+	var watcher = gulp.watch("**/*.ts", { cwd : config.app, delay: 50 }, compileTs);
+	watcher.on('unlink', function (filePath) {
+		deleteAsync(anyExtension(path.resolve(config.app, filePath)));
 	});
-});
+	done();
+}));
 
-gulp.task('compile-less', function() {
+function compileLess() {
 	return gulp.src(path.join(config.site, "**/*.less"), {base: config.site})
 	.pipe(less())
 	.pipe(gulp.dest(config.site));
-});
+}
+gulp.task('compile-less', compileLess);
 
-gulp.task('watch-less', ['compile-less'], function() {
-	var watcher = gulp.watch("**/*.less", { cwd : path.join(config.site, "css"), read: false, debounceDelay: 50 }, ['compile-less']);
-	watcher.on('change', function (e) {
-		if (e.type == "deleted") {
-			var file = util.replaceExtension(e.path, ".*");
-			del(file);
-		}
+gulp.task('watch-less', gulp.series('compile-less', function(done) {
+	var cssDir = path.join(config.site, "css");
+	var watcher = gulp.watch("**/*.less", { cwd : cssDir, delay: 50 }, compileLess);
+	watcher.on('unlink', function (filePath) {
+		deleteAsync(anyExtension(path.resolve(cssDir, filePath)));
 	});
-});
+	done();
+}));
 
-gulp.task('browser-sync', function () {
-    browserSync({
+gulp.task('browser-sync', function (done) {
+    browserSync.init({
         server: {
             baseDir: config.site
         },
@@ -125,32 +126,32 @@ gulp.task('browser-sync', function () {
             cwd: config.site
         },
         logFileChanges: false
-    });
+    }, done);
 });
 
-gulp.task('watch-inject-files', ['inject-files'], function () {
+gulp.task('watch-inject-files', gulp.series('inject-files', function (done) {
     var files = ["**/*.js", "**/*.css"];
-    var watcher = gulp.watch(files, {cwd: config.site, read: false});
+    var watcher = gulp.watch(files, {cwd: config.site});
     var timeout;
-    watcher.on('change', function (e) {
-        if (e.type == "deleted" || e.type == "added") {
-            if (timeout) {
-                clearTimeout(timeout);
-            }
-            timeout = setTimeout(function () {
-                timeout = undefined;
-                gulp.start('inject-files');
-            }, 300);
+    var runInjectFiles = gulp.series('inject-files');
+    function scheduleInject(filePath) {
+        if (timeout) {
+            clearTimeout(timeout);
         }
-    });
-});
+        timeout = setTimeout(function () {
+            timeout = undefined;
+            runInjectFiles(function () {});
+        }, 300);
+    }
+    watcher.on('add', scheduleInject);
+    watcher.on('unlink', scheduleInject);
+    done();
+}));
 
 gulp.task('live-edit',
-    sync.sync(
-        [
-            ['watch-ts', 'watch-less'],
-            'watch-inject-files',
-            'browser-sync'
-        ], "live-edit"
+    gulp.series(
+        gulp.parallel('watch-ts', 'watch-less'),
+        'watch-inject-files',
+        'browser-sync'
     )
 );
